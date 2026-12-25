@@ -18,8 +18,8 @@ file://), then open `game/index.html`:
 
 ## The discipline: sealed-bid delivery orders
 
-- A duel has exactly 30 delivery orders, size 1–5 capacity units,
-  price ceiling 8–28 points.
+- A duel has exactly 30 delivery orders, size 1–5 capacity units and
+  price ceiling 8–28 points, drawn independently (both uniform).
 - Each bot starts each playing with 24 capacity units; cost is
   3 points per unit.
 - Both bots see the order size, the ceiling and their own remaining
@@ -35,22 +35,33 @@ file://), then open `game/index.html`:
 
 1. **Arena / live duel** — pick bot A, bot B and a seed; play, pause,
    step forward/back order by order with both bids, the winner, capacity
-   left, running score and the reason each order was won or lost.
-2. **Replay** — reopen any duel from its seed, scrub every order in
-   either playing; seed and duel-log hash are shown large, and the hash
-   is recomputed from the log itself.
-3. **Leaderboard** — round-robin of all built-in bots, each pair in both
-   seat orders: wins, draws, losses, league points (3/1/0), average score.
+   left, running and duel-total score, why each order was won or lost,
+   the counterfactual highest winning bid and profit left on the table, and a
+   60-order audit strip of both playings.
+2. **Replay** — reopen any duel from its seed (or import a duel-log
+   JSON), scrub every order in either playing; seed and duel-log hash
+   are shown large, and the hash is recomputed from the log itself.
+3. **Leaderboard** — a 630-duel season: all 15 built-in bots, every
+   pair in both seat orders over 3 seeds, with wins/draws/losses,
+   league points (3/1/0), Elo, average score, capacity efficiency,
+   seat edge and the champion's profit by order-size band.
 4. **Version comparison** — Taktik v1 vs Taktik v2 against the same
-   three opponents on the same seeds: score difference and the exact
-   orders where the result changed.
-5. **Developer** — the bot interface, plus JSON export/import of a full
-   duel log (import verifies the log hash before opening it in Replay).
+   three opponents (Sprint, Marge, EV-Argmax) on the same 8 seeds
+   (24 duels, 1,440 orders): totals, per-seed differences, the exact
+   orders where the result changed in both playings, and how much the
+   opponents scored against each version.
+5. **Developer** — the bot interface, a no-code bot builder
+   (name, bid share, minimum margin per unit) that registers a real bot
+   into the Arena, plus JSON export/import of a full duel log (import
+   verifies the log hash before opening it in Replay).
 
-Built-in deterministic bots: **Sprint** (minimum valid bid, volume),
-**Marge** (margin near the ceiling), **Taktik v1/v2** (capacity-aware,
-v2 adds an endgame dump), **Zufall-fix** (seeded pseudo-random),
-**Sniper** (passes small orders, undercuts big ceilings).
+Built-in deterministic bots (15): **Sprint**, **Marge**, **Taktik v1**,
+**Taktik v2** (simulation-tuned size-band shadow price), **Zufall-fix**
+(seeded pseudo-random), **Sniper**, **EV-Argmax** (enumerates every bid),
+**Shadow-Price**, **Regret** (minimax regret), **Portfolio** (capacity
+pacing), **Opponent-Model** (seat-aware undercut), **Endgame**,
+**Size-Band**, **Adaptive** and **Quantile**. Smart bots bid the ceiling
+when the opponent cannot take the order.
 
 ## Determinism
 
