@@ -40,16 +40,18 @@ file://), then open `game/index.html`:
    60-order audit strip of both playings.
 2. **Replay** — reopen any duel from its seed (or import a duel-log
    JSON), scrub every order in either playing; seed and duel-log hash
-   are shown large, and the hash is recomputed from the log itself.
+   are shown large; the finished-duel summary shows both playings, and
+   import verifies the hash plus the full capacity/score progression.
 3. **Leaderboard** — a 630-duel season: all 15 built-in bots, every
    pair in both seat orders over 3 seeds, with wins/draws/losses,
    league points (3/1/0), Elo, average score, capacity efficiency,
    seat edge and the champion's profit by order-size band.
-4. **Version comparison** — Taktik v1 vs Taktik v2 against the same
+4. **Version comparison** — pick any two versions (default Taktik v1 vs
+   Taktik v2) against the same
    three opponents (Sprint, Marge, EV-Argmax) on the same 8 seeds
    (24 duels, 1,440 orders): totals, per-seed differences, the exact
-   orders where the result changed in both playings, and how much the
-   opponents scored against each version.
+   orders where the result changed in both playings (full list included),
+   and how much the opponents scored against each version.
 5. **Developer** — the bot interface, a no-code bot builder
    (name, bid share, minimum margin per unit) that registers a real bot
    into the Arena, plus JSON export/import of a full duel log (import
@@ -67,8 +69,11 @@ when the opponent cannot take the order.
 
 The same seed and the same two bots always produce exactly the same duel
 log: orders and Zufall-fix bids come from a seeded PRNG, and every log
-carries a short hash (`hashDuelLog`) shown on the Arena and Replay
-screens and verified on import.
+carries a short hash (`hashDuelLog`, covering seed, bots, totals and
+every row) shown on the Arena and Replay screens; import re-verifies
+the hash, the seed's order sequence and every capacity/score step.
+Bots never see the duel seed — a stochastic bot gets a seeded
+`random()` from the engine, so it cannot precompute future orders.
 
 ## The bot interface
 
@@ -82,7 +87,7 @@ registerBot({
   id: "my-bot", name: "My Bot",
   bid(state) {
     // state: { order:{index,size,ceiling,cost}, capacityLeft,
-    //   opponentCapacityLeft, ordersLeft, score, opponentScore, seat, seed }
+    //   opponentCapacityLeft, ordersLeft, score, opponentScore, seat, random }
     if (state.capacityLeft < state.order.size) return null;
     return state.order.cost + 2;
   },

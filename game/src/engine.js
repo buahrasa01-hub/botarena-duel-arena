@@ -15,7 +15,10 @@ export const SEAT_PRIORITY = "Seat A wins ties";
 // A bot is a function: bid(visibleState) -> integer bid | null (pass).
 // visibleState: { order:{index,size,ceiling,cost}, capacityLeft,
 //   opponentCapacityLeft (derived from public results), ordersLeft,
-//   score, opponentScore, seat, seed }
+//   score, opponentScore, seat, random } — random() is a seeded PRNG the
+// engine hands the bot, so a stochastic bot stays deterministic. The duel
+// seed itself is never shown to a bot: it would let a bot precompute the
+// future order sequence instead of bidding on the visible order.
 export function registerBot(bot) {
   if (!bot || typeof bot.bid !== "function" || !bot.id || !bot.name) {
     throw new Error("A bot needs { id, name, bid(state) }");
@@ -26,15 +29,63 @@ export function registerBot(bot) {
   return entry;
 }
 export function exportDuelLogJson(log) { return JSON.stringify(log, null, 2); }
-export function importDuelLogJson(text) {
-  const log = JSON.parse(text);
-  if (log.format !== "botarena/duel-log/v1" || !Array.isArray(log.rows) || log.rows.length !== 60) {
-    throw new Error("Not a BotArena duel log (format botarena/duel-log/v1, 60 rows)");
+// Verify a duel log end to end, not just its hash: the orders must be the
+// ones the seed generates, every bid must be valid, winner/earned/capacity/
+// score must follow the rules order by order in both playings, the totals
+// must add up, and the hash must recompute. Any tampering is rejected.
+export function verifyDuelLog(log) {
+  if (!log || (log.format !== "botarena/duel-log/v2" && log.format !== "botarena/duel-log/v1")
+      || !Array.isArray(log.rows) || log.rows.length !== 60) {
+    throw new Error("Not a BotArena duel log (format botarena/duel-log/v2, 60 rows)");
   }
-  const recomputed = hashDuelLog(log);
+  const orders = generateOrders(log.seed);
+  const totals = { A: 0, B: 0 }; // by bot identity: botA, botB
+  for (const playing of [1, 2]) {
+    const cap = { A: START_CAPACITY, B: START_CAPACITY };
+    const score = { A: 0, B: 0 };
+    for (let i = 0; i < ORDERS_PER_DUEL; i++) {
+      const r = log.rows[(playing - 1) * ORDERS_PER_DUEL + i];
+      const o = orders[i];
+      if (r.playing !== playing || r.index !== o.index || r.size !== o.size
+          || r.ceiling !== o.ceiling || r.cost !== o.cost) {
+        throw new Error(`Row P${playing} #${i + 1} does not match the seed's order sequence`);
+      }
+      for (const seat of ["A", "B"]) {
+        const bid = seat === "A" ? r.bidA : r.bidB;
+        if (bid !== null && (!Number.isInteger(bid) || bid <= r.cost || bid > r.ceiling
+            || cap[seat] < r.size)) {
+          throw new Error(`Invalid bid kept in log at P${playing} #${r.index} seat ${seat}`);
+        }
+      }
+      let winner = null;
+      if (r.bidA !== null && r.bidB !== null) winner = r.bidA <= r.bidB ? "A" : "B"; // Seat A wins ties
+      else if (r.bidA !== null) winner = "A";
+      else if (r.bidB !== null) winner = "B";
+      const earned = winner ? (winner === "A" ? r.bidA : r.bidB) - r.cost : 0;
+      if (r.winner !== winner || r.earned !== earned) {
+        throw new Error(`Winner/earned mismatch at P${playing} #${r.index}`);
+      }
+      if (winner) { cap[winner] -= r.size; score[winner] += earned; }
+      if (r.capA !== cap.A || r.capB !== cap.B || r.scoreA !== score.A || r.scoreB !== score.B) {
+        throw new Error(`Capacity/score progression mismatch at P${playing} #${r.index}`);
+      }
+    }
+    // Seats swap in playing 2, so seat scores map back to bot identity.
+    totals.A += playing === 1 ? score.A : score.B;
+    totals.B += playing === 1 ? score.B : score.A;
+    const p = playing === 1 ? log.playing1 : log.playing2;
+    if (!p || p.scoreA !== score.A || p.scoreB !== score.B) {
+      throw new Error(`Playing ${playing} score mismatch`);
+    }
+  }
+  if (log.totalA !== totals.A || log.totalB !== totals.B) throw new Error("Duel totals do not add up");
+  const winner = totals.A > totals.B ? log.botA : totals.B > totals.A ? log.botB : null;
+  if (log.winner !== winner) throw new Error("Duel winner mismatch");
+  const recomputed = log.format === "botarena/duel-log/v1" ? legacyHashDuelLog(log) : hashDuelLog(log);
   if (recomputed !== log.hash) throw new Error(`Log hash mismatch: file ${log.hash}, recomputed ${recomputed}`);
   return log;
 }
+export function importDuelLogJson(text) { return verifyDuelLog(JSON.parse(text)); }
 // Highest bid that would still have won this order for `seat`, given the
 // other seat's actual bid (Seat A wins ties, so B must bid strictly below
 // A; unopposed, the ceiling itself would have won).
@@ -132,16 +183,16 @@ export const BOTS = [
     bid: (s) => shareBid(s, scarcity(s) > 1.2 ? 0.25 : scarcity(s) > 0.7 ? 0.45 : 0.65) },
   { id: "taktik2", name: "Taktik v2", color: "#38bdf8",
     blurb: "Simulation-tuned size-band shadow price; ceiling when unopposed.",
-    // Tuned by simulation against the whole field: bid share rises with
-    // order size (0.40..0.88) and so does the margin-per-unit floor
-    // (1.2..3.2), because large orders spend scarce capacity fastest.
-    bid: (s) => shareBid(s, 0.4 + 0.12 * (s.order.size - 1), 1.2 + 0.5 * (s.order.size - 1)) },
+    // Tuned by simulation against the whole field (3 seed sets x 336 duels,
+    // losses halved vs the first tuning): bid share rises with order size
+    // (0.36..0.92) and so does the margin-per-unit floor (1.7..3.7),
+    // because large orders spend scarce capacity fastest.
+    bid: (s) => shareBid(s, 0.36 + 0.14 * (s.order.size - 1), 1.7 + 0.5 * (s.order.size - 1)) },
   { id: "zufall", name: "Zufall-fix", color: "#a78bfa",
     blurb: "Seeded pseudo-random bids — same seed, same bids.",
     bid: (s) => {
-      const rng = seededRng(`zufall:${s.seed}:${s.order.index}:${s.seat}`);
-      if (rng() < 0.15 || spanOf(s) <= 0) return null;
-      return clampBid(s, s.order.cost + 1 + Math.floor(rng() * spanOf(s)));
+      if (s.random() < 0.15 || spanOf(s) <= 0) return null;
+      return clampBid(s, s.order.cost + 1 + Math.floor(s.random() * spanOf(s)));
     } },
   { id: "sniper", name: "Sniper", color: "#f87171",
     blurb: "Passes small orders, undercuts hard on big ceilings.",
@@ -243,7 +294,10 @@ function playSequence(seed, orders, seatA, seatB, playing) {
       const visible = {
         order, capacityLeft: me.capacity, opponentCapacityLeft: opp.capacity,
         ordersLeft: ORDERS_PER_DUEL - order.index + 1,
-        score: me.score, opponentScore: opp.score, seat, seed,
+        score: me.score, opponentScore: opp.score, seat,
+        // Seeded per bot/playing/order/seat: deterministic, but the bot
+        // never sees the duel seed or the future order sequence.
+        random: seededRng(`bot:${seed}:${playing}:${order.index}:${seat}:${me.bot.id}`),
       };
       let bid = null;
       try { bid = me.bot.bid(visible); } catch { bid = null; }
@@ -277,7 +331,17 @@ function playSequence(seed, orders, seatA, seatB, playing) {
   return { rows, scoreA: state.A.score, scoreB: state.B.score };
 }
 
+// The hash covers the whole log — seed, bots, totals and every row field
+// (bids, winner, earned, capacity and score progression) — so editing any
+// part of an exported log changes the recomputed hash.
 export function hashDuelLog(log) {
+  const text = JSON.stringify({
+    seed: log.seed, botA: log.botA, botB: log.botB, seatPriority: log.seatPriority,
+    totalA: log.totalA, totalB: log.totalB, winner: log.winner, rows: log.rows,
+  });
+  return hashSeed(text).toString(16).padStart(8, "0");
+}
+function legacyHashDuelLog(log) { // v1 logs: subset hash, progression still verified
   const text = JSON.stringify(log.rows.map((r) =>
     [r.playing, r.index, r.size, r.ceiling, r.bidA, r.bidB, r.winner, r.earned]));
   return hashSeed(text).toString(16).padStart(8, "0");
@@ -291,7 +355,7 @@ export function runDuel(seed, botAId, botBId) {
   const totalA = first.scoreA + second.scoreB;
   const totalB = first.scoreB + second.scoreA;
   const log = {
-    format: "botarena/duel-log/v1", seed: String(seed),
+    format: "botarena/duel-log/v2", seed: String(seed),
     botA: botA.id, botB: botB.id, seatPriority: SEAT_PRIORITY,
     orders, rows: [...first.rows, ...second.rows],
     playing1: { seatA: botA.id, seatB: botB.id, scoreA: first.scoreA, scoreB: first.scoreB },
