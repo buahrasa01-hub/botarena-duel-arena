@@ -8,24 +8,43 @@ import {
 } from "./engine.js";
 
 const $ = (sel) => document.querySelector(sel);
-const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const botOptions = (sel) => BOTS.map((b) =>
-  `<option value="${b.id}"${b.id === sel ? " selected" : ""}>${esc(b.name)}</option>`).join("");
+const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const botOptionsHtml = (sel) => BOTS.map((b) =>
+  `<option value="${b.id}"${b.id === sel ? " selected" : ""}>${escapeHtml(b.name)}</option>`).join("");
 
 const params = new URLSearchParams(location.search);
+// URL parameters are untrusted input: clamp every one to a value the
+// screens can actually render (a bad screen/step/playing/bot used to
+// blank the app or strand the step counter outside 0-30).
+const SCREENS = ["arena", "replay", "leaderboard", "compare", "developer"];
+const clampStep = (v) => Math.max(0, Math.min(30, Math.trunc(Number(v)) || 0));
+const clampPlaying = (v) => (Number(v) === 2 ? 2 : 1);
+const knownBotId = (id, fallback) => (BOTS.some((b) => b.id === id) ? id : fallback);
+const cleanSeed = (v) => String(v || "arena-42").slice(0, 32) || "arena-42";
 const state = {
-  screen: params.get("screen") || "arena",
-  botA: params.get("a") || "taktik2",
-  botB: params.get("b") || "ev",
-  seed: params.get("seed") || "arena-42",
-  step: Number(params.get("step") || 0),
-  playing: Number(params.get("playing") || 1),
+  screen: SCREENS.includes(params.get("screen")) ? params.get("screen") : "arena",
+  botA: knownBotId(params.get("a"), "taktik2"),
+  botB: knownBotId(params.get("b"), "ev"),
+  seed: cleanSeed(params.get("seed")),
+  step: params.has("step") ? clampStep(params.get("step"))
+    : (params.get("screen") === "replay" ? 17 : 0),
+  playing: clampPlaying(params.get("playing")),
   timer: null,
   importedLog: null,
 };
+// Header counts follow the real field: registering a custom bot grows
+// the season (n bots -> n*(n-1)/2 pairs x 2 seat orders x 3 seeds).
+function updateHeaderCounts() {
+  const n = BOTS.length, duels = (n * (n - 1) / 2) * 2 * 3;
+  const el = $("#counts");
+  if (el) el.textContent = `${n} bots · ${duels}-duel season · Elo · counterfactuals`;
+}
 
 function showScreen(name) {
-  state.screen = name;
+  state.screen = SCREENS.includes(name) ? name : "arena";
+  name = state.screen;
+  state.step = clampStep(state.step);
+  state.playing = clampPlaying(state.playing);
   document.querySelectorAll("#tabs button").forEach((b) =>
     b.classList.toggle("on", b.dataset.screen === name));
   document.querySelectorAll(".screen").forEach((s) =>
@@ -34,11 +53,16 @@ function showScreen(name) {
      compare: renderCompare, developer: renderDeveloper })[name]();
 }
 document.querySelectorAll("#tabs button").forEach((b) =>
-  b.addEventListener("click", () => showScreen(b.dataset.screen)));
+  b.addEventListener("click", () => {
+    // Opening Replay from the tab lands mid-duel; scrubbing its slider
+    // to 0 afterwards stays at 0 (renderReplay no longer forces 17).
+    if (b.dataset.screen === "replay" && state.step === 0) state.step = 17;
+    showScreen(b.dataset.screen);
+  }));
 
 function seedHashHtml(log, verified) {
   return `<div class="seedhash">
-    <div><small>SEED</small><b>${esc(log.seed)}</b></div>
+    <div><small>SEED</small><b>${escapeHtml(log.seed)}</b></div>
     <div><small>DUEL-LOG HASH${verified ? " ✓ RECOMPUTED" : ""}</small><b>#${log.hash}</b></div>
     <div><small>SEAT PRIORITY</small><b style="font-size:25px">${SEAT_PRIORITY}</b></div>
   </div>`;
@@ -47,12 +71,12 @@ function seedHashHtml(log, verified) {
 function botCard(bot, seat, score, cap, bid, isWinner) {
   return `<div class="botcard${isWinner ? " win" : ""}">
     <div style="color:${bot.color};font-weight:900;letter-spacing:2px;font-size:13px">SEAT ${seat}${seat === "A" ? " · tie priority" : ""}</div>
-    <h2 style="color:${bot.color}">${esc(bot.name)}</h2>
-    <div class="blurb">${esc(bot.blurb)}</div>
+    <h2 style="color:${bot.color}">${escapeHtml(bot.name)}</h2>
+    <div class="blurb">${escapeHtml(bot.blurb)}</div>
     <div><span class="bigscore">${score}</span> <b>points</b></div>
     <div class="bid">${bid === null || bid === undefined ? "— pass —" : "bid " + bid}${isWinner ? " 🏆" : ""}</div>
-    <div class="capbar"><div class="capfill" style="width:${(cap / START_CAPACITY) * 100}%;background:${bot.color}"></div></div>
-    <div style="margin-top:4px;font-weight:800">capacity ${cap} / ${START_CAPACITY}</div>
+    <div class="capbar" role="img" aria-label="capacity ${cap} of ${START_CAPACITY} left"><div class="capfill" style="width:${(cap / START_CAPACITY) * 100}%;background:${bot.color}"></div></div>
+    <div style="margin-top:4px;font-weight:800">capacity ${cap} / ${START_CAPACITY} · ${Math.round((cap / START_CAPACITY) * 100)}% left</div>
   </div>`;
 }
 
@@ -71,8 +95,9 @@ function orderStripHtml(log, playing, step) {
 }
 
 function duelView(log, playing, step, verified) {
+  playing = clampPlaying(playing);
   const rows = log.rows.filter((r) => r.playing === playing);
-  const shown = Math.max(0, Math.min(30, step));
+  const shown = clampStep(step);
   const cur = shown > 0 ? rows[shown - 1] : null;
   const next = shown < 30 ? rows[shown] : null;
   const seatA = botById(playing === 1 ? log.botA : log.botB);
@@ -88,18 +113,18 @@ function duelView(log, playing, step, verified) {
   const an = analyseDuelLog(log);
   let why, counterfactual = "";
   if (shown === 30 && playing === 2) {
-    why = `DUEL TOTAL ${esc(botById(log.botA).name)} ${log.totalA} — ${log.totalB} ${esc(botById(log.botB).name)}`
-      + (log.winner ? ` · 🏆 ${esc(botById(log.winner).name)} wins` : " · draw");
+    why = `DUEL TOTAL ${escapeHtml(botById(log.botA).name)} ${log.totalA} — ${log.totalB} ${escapeHtml(botById(log.botB).name)}`
+      + (log.winner ? ` · 🏆 ${escapeHtml(botById(log.winner).name)} wins` : " · draw");
   } else if (shown === 30) {
-    why = `Playing 1 done: ${esc(seatA.name)} ${scoreA} — ${scoreB} ${esc(seatB.name)} · now seats swap`;
+    why = `Playing 1 done: ${escapeHtml(seatA.name)} ${scoreA} — ${scoreB} ${escapeHtml(seatB.name)} · now seats swap`;
   } else {
-    why = cur ? esc(cur.reason) + (cur.winner ? ` · +${cur.earned} pts` : "") : "Press ▶ Play or Step →";
+    why = cur ? escapeHtml(cur.reason) + (cur.winner ? ` · +${cur.earned} pts` : "") : "Press ▶ Play or Step →";
   }
   if (cur) {
     const cfA = counterfactualWinningBid(cur, "A");
     const cfB = counterfactualWinningBid(cur, "B");
-    counterfactual = `Counterfactual highest winning bid: ${esc(seatA.name)} ${cfA ?? "none"} · `
-      + `${esc(seatB.name)} ${cfB ?? "none"}`
+    counterfactual = `Counterfactual highest winning bid: ${escapeHtml(seatA.name)} ${cfA ?? "none"} · `
+      + `${escapeHtml(seatB.name)} ${cfB ?? "none"}`
       + (cur.winner ? ` · profit left on table ${Math.max(0, (cur.winner === "A" ? cfA : cfB) - (cur.winner === "A" ? cur.bidA : cur.bidB))}` : "")
       + ` · full-duel left on table ${an.leftOnTable} · ${an.nobody}/60 orders to nobody · ${an.ties} tie${an.ties === 1 ? "" : "s"}`;
   }
@@ -113,33 +138,33 @@ function duelView(log, playing, step, verified) {
       <div>cost ${order ? order.cost : "—"} pts (3/unit) · ${order && order.ceiling > order.cost
         ? `valid bid: ${order.cost + 1}–${order.ceiling}` : "no valid bid (ceiling ≤ cost)"}</div>
       <div style="margin-top:9px;font-size:19px;font-weight:800">Duel total so far:<br>
-        ${esc(botById(log.botA).name)} ${totalBotA} — ${totalBotB} ${esc(botById(log.botB).name)}</div>
+        ${escapeHtml(botById(log.botA).name)} ${totalBotA} — ${totalBotB} ${escapeHtml(botById(log.botB).name)}</div>
     </div>
     ${botCard(seatB, "B", scoreB, capB, cur ? cur.bidB : undefined, cur && cur.winner === "B")}
   </div>
   <div class="why">${why}</div>
   <div class="counterfactual">${counterfactual}</div>
   ${orderStripHtml(log, playing, shown)}
-  <table><tr><th>#</th><th>Size</th><th>Ceiling</th><th>${esc(seatA.name)} bid</th><th>${esc(seatB.name)} bid</th>
+  <table><tr><th>#</th><th>Size</th><th>Ceiling</th><th>${escapeHtml(seatA.name)} bid</th><th>${escapeHtml(seatB.name)} bid</th>
   <th>Winner</th><th>+pts</th><th>Score</th><th>Why</th></tr>
   ${rows.slice(Math.max(0, shown - 4), shown).map((r) => `<tr${r === cur ? ' class="cur"' : ""}>
     <td>${r.index}</td><td>${r.size}</td><td>${r.ceiling}</td><td>${r.bidA ?? "pass"}</td><td>${r.bidB ?? "pass"}</td>
-    <td>${r.winner ? esc((r.winner === "A" ? seatA : seatB).name) : "nobody"}</td><td>${r.earned}</td>
-    <td>${r.scoreA}–${r.scoreB}</td><td style="text-align:left">${esc(r.reason)}</td></tr>`).join("")}
+    <td>${r.winner ? escapeHtml((r.winner === "A" ? seatA : seatB).name) : "nobody"}</td><td>${r.earned}</td>
+    <td>${r.scoreA}–${r.scoreB}</td><td style="text-align:left">${escapeHtml(r.reason)}</td></tr>`).join("")}
   </table>`;
 }
 
 function controlsHtml(prefix) {
-  return `<label>Bot A<select id="${prefix}-a">${botOptions(state.botA)}</select></label>
-    <label>Bot B<select id="${prefix}-b">${botOptions(state.botB)}</select></label>
-    <label>Seed<input id="${prefix}-seed" value="${esc(state.seed)}" size="12"></label>
+  return `<label>Bot A<select id="${prefix}-a">${botOptionsHtml(state.botA)}</select></label>
+    <label>Bot B<select id="${prefix}-b">${botOptionsHtml(state.botB)}</select></label>
+    <label>Seed<input id="${prefix}-seed" value="${escapeHtml(state.seed)}" size="12" maxlength="32"></label>
     <button class="btn" id="${prefix}-load">Load duel</button>`;
 }
 function wireControls(prefix, rerender) {
   $("#" + prefix + "-load").addEventListener("click", () => {
-    state.botA = $("#" + prefix + "-a").value;
-    state.botB = $("#" + prefix + "-b").value;
-    state.seed = $("#" + prefix + "-seed").value || "arena-42";
+    state.botA = knownBotId($("#" + prefix + "-a").value, "taktik2");
+    state.botB = knownBotId($("#" + prefix + "-b").value, "ev");
+    state.seed = cleanSeed($("#" + prefix + "-seed").value);
     state.step = 0; state.playing = 1; rerender();
   });
 }
@@ -180,6 +205,7 @@ function renderArena() {
     </div>` + duelView(log, state.playing, state.step, false);
   wireControls("arena", renderArena);
   const advance = () => {
+    state.step = clampStep(state.step); state.playing = clampPlaying(state.playing);
     if (state.step < 30) state.step++;
     else if (state.playing === 1) { state.playing = 2; state.step = 0; }
     else { clearInterval(state.timer); state.timer = null; }
@@ -187,6 +213,7 @@ function renderArena() {
   };
   $("#arena-step").addEventListener("click", advance);
   $("#arena-back").addEventListener("click", () => {
+    state.step = clampStep(state.step); state.playing = clampPlaying(state.playing);
     if (state.step > 0) state.step--;
     else if (state.playing === 2) { state.playing = 1; state.step = 30; }
     renderArena();
@@ -203,13 +230,13 @@ function renderArena() {
 
 function renderReplay() {
   const log = state.importedLog || runDuel(state.seed, state.botA, state.botB);
-  const step = state.step || 17;
+  const step = clampStep(state.step); // 0 is a real position: before order 1
   const an = analyseDuelLog(log);
-  const nameA = esc(botById(log.botA).name), nameB = esc(botById(log.botB).name);
+  const nameA = escapeHtml(botById(log.botA).name), nameB = escapeHtml(botById(log.botB).name);
   // Replay-only summary: the finished duel at a glance, hash verified.
   const summary = `<div class="replaysummary">
     <span>⏪ <b>Finished duel replay</b> — final ${nameA} <b>${log.totalA}</b> : <b>${log.totalB}</b> ${nameB}
-    ${log.winner ? `· 🏆 ${esc(botById(log.winner).name)} wins` : "· draw"}
+    ${log.winner ? `· 🏆 ${escapeHtml(botById(log.winner).name)} wins` : "· draw"}
     · P1 ${log.playing1.scoreA}–${log.playing1.scoreB} · P2 swapped ${log.playing2.scoreA}–${log.playing2.scoreB}
     · ✓ hash recomputed · ${an.nobody}/60 to nobody · ${an.ties} tie${an.ties === 1 ? "" : "s"} · ${an.leftOnTable} pts left on table</span>
     <span id="replay-msg" class="neg"></span></div>`;
@@ -225,8 +252,8 @@ function renderReplay() {
     </div>` + summary
     + duelView(log, state.playing, step, true);
   wireControls("replay", () => { state.importedLog = null; renderReplay(); });
-  $("#replay-step").addEventListener("input", (e) => { state.step = Number(e.target.value); renderReplay(); });
-  $("#replay-playing").addEventListener("change", (e) => { state.playing = Number(e.target.value); renderReplay(); });
+  $("#replay-step").addEventListener("input", (e) => { state.step = clampStep(e.target.value); renderReplay(); });
+  $("#replay-playing").addEventListener("change", (e) => { state.playing = clampPlaying(e.target.value); renderReplay(); });
   $("#replay-prev").addEventListener("click", () => { state.step = Math.max(0, step - 1); renderReplay(); });
   $("#replay-next").addEventListener("click", () => { state.step = Math.min(30, step + 1); renderReplay(); });
   wireImport("replay-import", "replay-msg");
@@ -238,20 +265,20 @@ function renderLeaderboard() {
   const champ = rows[0];
   $("#screen-leaderboard").innerHTML = `<div class="panel">
     <h3>🏆 Leaderboard — ${BOTS.length} bots · ${rows.duels}-duel season, every pair in both seat orders × ${rows.seedsPerPair} seeds</h3>
-    <div class="controls"><label>Season seed<input id="lb-seed" value="${esc(seasonSeed)}" size="12"></label>
+    <div class="controls"><label>Season seed<input id="lb-seed" value="${escapeHtml(seasonSeed)}" size="12"></label>
       <button class="btn" id="lb-rerun">↻ Re-run season</button>
       <span style="font-size:13px">Ranked by league points (3/win, 1/draw) · Elo K=24 alongside · efficiency = pts/capacity · seat edge = Seat A − B avg.</span></div>
     <table><tr><th>#</th><th>Bot</th><th>Strategy</th><th>Played</th><th>W</th><th>D</th><th>L</th>
     <th>League pts</th><th>Elo</th><th>Avg score</th><th>Efficiency</th><th>Seat edge</th></tr>
     ${rows.map((r, i) => `<tr${i === 0 ? ' class="cur"' : ""}><td>${i + 1}</td>
-      <td style="color:${r.bot.color};font-weight:900;font-size:16px;white-space:nowrap">${esc(r.bot.name)}</td>
-      <td style="text-align:left;font-size:12.5px">${esc(r.bot.blurb)}</td><td>${r.played}</td><td>${r.wins}</td>
+      <td style="color:${r.bot.color};font-weight:900;font-size:16px;white-space:nowrap">${escapeHtml(r.bot.name)}</td>
+      <td style="text-align:left;font-size:12.5px">${escapeHtml(r.bot.blurb)}</td><td>${r.played}</td><td>${r.wins}</td>
       <td>${r.draws}</td><td>${r.losses}</td><td style="font-size:18px;font-weight:900">${r.points}</td>
       <td><b>${Math.round(r.elo)}</b></td><td>${r.avgScore.toFixed(1)}</td>
-      <td>${r.efficiency.toFixed(2)}</td><td class="${r.seatEdge >= 0 ? "pos" : "neg"}">${r.seatEdge >= 0 ? "+" : ""}${r.seatEdge.toFixed(1)}</td></tr>`).join("")}
+      <td>${r.efficiency.toFixed(2)}</td><td class="${r.seatEdge >= 0 ? "pos" : "neg"}">${(r.seatEdge >= 0 ? "+" : "") + (Math.abs(r.seatEdge) < 0.05 ? "0.0" : r.seatEdge.toFixed(1))}</td></tr>`).join("")}
     </table>
     <div style="display:flex;gap:18px;align-items:center;margin-top:8px;font-size:14px">
-      <div style="flex:1.2"><b>Champion ${esc(champ.bot.name)} — season profit by order-size band:</b>
+      <div style="flex:1.2"><b>Champion ${escapeHtml(champ.bot.name)} — season profit by order-size band:</b>
       ${[1, 2, 3, 4, 5].map((sz) => `<span class="chip">📦${sz}: ${champ.sizeBandProfit[sz]}</span>`).join("")}</div>
       <div style="flex:1">Capacity is scarce: 24 units vs ~90 demand per playing. Efficiency shows who converts capacity into points.</div>
     </div></div>`;
@@ -264,16 +291,16 @@ function renderCompare() {
   const opponents = ["sprint", "marge", "ev"];
   const seeds = Array.from({ length: 8 }, (_, i) => "cmp-" + (i + 1));
   const versionX = state.versionX || "taktik", versionY = state.versionY || "taktik2";
-  const nameX = esc(botById(versionX).name), nameY = esc(botById(versionY).name);
+  const nameX = escapeHtml(botById(versionX).name), nameY = escapeHtml(botById(versionY).name);
   const runs = compareVersions(versionX, versionY, opponents, seeds);
   const sum = (k) => runs.reduce((a, r) => a + r[k], 0);
   const changedTotal = runs.reduce((a, r) => a + r.changed.length, 0);
   const log = runDuel(state.seed, state.botA, state.botB);
   $("#screen-compare").innerHTML = `<div class="panel">
     <h3>🔀 Version comparison — ${nameX} (X) vs ${nameY} (Y)</h3>
-    <div class="controls"><label>Version X<select id="cmp-x">${botOptions(versionX)}</select></label>
-      <label>Version Y<select id="cmp-y">${botOptions(versionY)}</select></label>
-      <span style="font-size:14px">Same three opponents (Sprint, Marge, EV-Argmax), same ${seeds.length} seeds (${seeds.join(", ")}),
+    <div class="controls"><label>Version X<select id="cmp-x">${botOptionsHtml(versionX)}</select></label>
+      <label>Version Y<select id="cmp-y">${botOptionsHtml(versionY)}</select></label>
+      <span style="font-size:14px">Same three opponents (${opponents.map((o) => escapeHtml(botById(o).name)).join(", ")}), same ${seeds.length} seeds (${seeds.join(", ")}),
       identical order sequences — ${runs.length} duels, ${runs.length * 60} orders. Only the bot version changes.</span></div>
     <div class="seedhash">
       <div><small>${nameX.toUpperCase()} TOTAL</small><b>${sum("scoreX")}</b></div>
@@ -281,7 +308,7 @@ function renderCompare() {
       <div><small>DIFFERENCE</small><b class="${sum("scoreY") >= sum("scoreX") ? "pos" : "neg"}">${sum("scoreY") - sum("scoreX") >= 0 ? "+" : ""}${sum("scoreY") - sum("scoreX")}</b></div>
       <div><small>ORDERS CHANGED</small><b>${changedTotal}</b></div>
     </div>
-    <table><tr><th>Opponent</th><th>v1 total</th><th>v2 total</th><th>Δ</th><th>Per-seed Δ (v2−v1)</th>
+    <table><tr><th>Opponent</th><th>${nameX} total</th><th>${nameY} total</th><th>Δ</th><th>Per-seed Δ (${nameY}−${nameX})</th>
     <th>Changed orders (both playings, sample)</th></tr>
     ${opponents.map((opp) => {
       const rr = runs.filter((r) => r.opponent === opp);
@@ -289,7 +316,7 @@ function renderCompare() {
       const changed = rr.flatMap((r) => r.changed);
       const sample = [...changed.filter((c) => c.playing === 1).slice(0, 4),
         ...changed.filter((c) => c.playing === 2).slice(0, 4)];
-      return `<tr><td style="font-weight:800;white-space:nowrap">${esc(botById(opp).name)}</td>
+      return `<tr><td style="font-weight:800;white-space:nowrap">${escapeHtml(botById(opp).name)}</td>
         <td>${sx}</td><td>${sy}</td>
         <td class="${sy >= sx ? "pos" : "neg"}">${sy - sx >= 0 ? "+" : ""}${sy - sx}</td>
         <td>${rr.map((r) => `<span class="chip ${r.scoreY >= r.scoreX ? "pos" : "neg"}">${r.scoreY - r.scoreX >= 0 ? "+" : ""}${r.scoreY - r.scoreX}</span>`).join("")}</td>
@@ -306,7 +333,7 @@ function renderCompare() {
     <details style="margin-top:8px;font-size:13px"><summary style="cursor:pointer;font-weight:800">
       Full list: all ${changedTotal} orders where the result changed (both playings, every seed)</summary>
       <div style="max-height:150px;overflow:auto;margin-top:6px;line-height:1.7">
-      ${runs.map((r) => `<b>${esc(botById(r.opponent).name)} · ${esc(r.seed)}</b> (${r.changed.length}): `
+      ${runs.map((r) => `<b>${escapeHtml(botById(r.opponent).name)} · ${escapeHtml(r.seed)}</b> (${r.changed.length}): `
         + r.changed.map((c) => `P${c.playing} #${c.index} (📦${c.size}, ceil ${c.ceiling})`).join(" · ")).join("<br>")}
       </div></details>
     <div class="devstrip"><span>🛠 <b>Developer:</b> <code>registerBot({ id, name, bid(state) → bid | null })</code>
@@ -338,7 +365,7 @@ registerBot({ id: "my-bot", name: "My Bot",
     return state.order.cost + 2; // sealed bid, lowest valid wins
   } });</pre>
     <p style="margin-top:8px">Built-in bots (${BOTS.length}): ${BOTS.map((b) =>
-      `<b style="color:${b.color}">${esc(b.name)}</b>`).join(" · ")}</p></div>
+      `<b style="color:${b.color}">${escapeHtml(b.name)}</b>`).join(" · ")}</p></div>
     <div class="panel"><h3>Build a bot without editing code</h3>
     <div class="controls">
       <label>Name<input id="dev-name" value="My Bot" size="12"></label>
@@ -373,6 +400,7 @@ registerBot({ id: "my-bot", name: "My Bot",
           return s.order.cost + Math.max(1, Math.ceil(span * share));
         } });
       state.botA = id; state.step = 0; state.playing = 1;
+      updateHeaderCounts();
       showScreen("arena");
     } catch (err) { $("#dev-msg").textContent = "✗ " + err.message; }
   });
@@ -385,4 +413,5 @@ registerBot({ id: "my-bot", name: "My Bot",
   $("#dev-import-text").addEventListener("click", () => doImport($("#dev-json").value));
 }
 
+updateHeaderCounts();
 showScreen(state.screen);

@@ -33,8 +33,12 @@
   .botcard .blurb { color:#a5b4fc; font-size:13px; min-height:24px; margin:3px 0 4px; }
   .bigscore { font-size:46px; font-weight:900; line-height:1; display:inline; }
   .bid { font-size:22px; font-weight:800; margin:4px 0 7px; }
-  .capbar { height:15px; background:#0b1020; border-radius:8px; overflow:hidden; border:1px solid #3b4a8a; }
+  .capbar { position:relative; height:19px; background:#0b1020; border-radius:8px; overflow:hidden; border:1px solid #3b4a8a; }
   .capfill { height:100%; transition:width .3s; }
+  /* One tick per capacity unit (24), so the bar reads as units left,
+     not just a coloured fraction, in screenshots too. */
+  .capbar::after { content:""; position:absolute; inset:0;
+    background:repeating-linear-gradient(90deg, transparent 0 calc(100%/24 - 2px), #0b1020 calc(100%/24 - 2px) calc(100%/24)); }
   .ordercard { background:linear-gradient(160deg,#3a2a05,#1c2547); border:2px solid #ffb020;
     border-radius:15px; padding:8px 14px; text-align:center; }
   .ordercard .num { font-size:14px; color:#fcd34d; font-weight:800; letter-spacing:2px; }
@@ -43,7 +47,9 @@
   .seedhash { display:flex; gap:30px; justify-content:center; margin:2px 0 6px; flex-wrap:wrap; align-items:end; }
   .seedhash div { text-align:center; }
   .seedhash small { display:block; color:#a5b4fc; font-weight:800; letter-spacing:2px; font-size:12px; }
-  .seedhash b { font-size:40px; line-height:1; font-family:ui-monospace,monospace; color:#ffb020; }
+  .seedhash b { font-size:40px; line-height:1; font-family:ui-monospace,monospace; color:#ffb020;
+    white-space:nowrap; }
+  .seedhash div { min-width:0; } .seedhash b { overflow-wrap:anywhere; }
   .why { text-align:center; font-size:18px; font-weight:700; margin:7px 0 2px; color:#2dd4bf; }
   .counterfactual { text-align:center; font-size:15px; font-weight:700; margin:0 0 5px; color:#fcd34d; }
   .strip { display:grid; grid-template-columns:34px repeat(30, 1fr); gap:3px; align-items:center; margin:2px 0; }
@@ -75,13 +81,31 @@
   .filebtn { cursor:pointer; text-transform:none; letter-spacing:0; }
   .replaysummary { display:flex; gap:22px; flex-wrap:wrap; justify-content:center; background:#0b1020;
     border:1px solid #2dd4bf; border-radius:11px; padding:5px 12px; margin-bottom:5px; font-size:13.5px; }
+  /* Mobile: stack the versus cards, shrink the seed/hash type, and let
+     wide tables scroll sideways instead of crushing the page. */
+  @media (max-width: 760px) {
+    header { flex-wrap:wrap; padding:8px 12px 2px; }
+    header .counts { margin-left:0; }
+    nav, main { padding-left:12px; padding-right:12px; }
+    .versus { grid-template-columns:1fr; }
+    .ordercard { order:-1; }
+    .botcard h2 { font-size:23px; } .bigscore { font-size:34px; }
+    .seedhash { gap:14px; } .seedhash b { font-size:25px; white-space:normal; }
+    .strip { grid-template-columns:26px repeat(30, 1fr); gap:2px; }
+    .strip .cell { font-size:9px; height:15px; line-height:13px; }
+    table { display:block; overflow-x:auto; white-space:nowrap; }
+    .controls select { max-width:118px; }
+    .devstrip, .replaysummary { flex-direction:column; align-items:stretch; }
+    input[type=range] { width:150px; }
+    pre { font-size:12px; }
+  }
 </style>
 </head>
 <body>
 <header>
   <h1>Bot<span>Arena</span></h1>
   <p>Sealed-bid delivery duels · deterministic replays · leaderboard · version comparison</p>
-  <div class="counts">15 bots · 630-duel season · Elo · counterfactuals</div>
+  <div class="counts" id="counts">15 bots · 630-duel season · Elo · counterfactuals</div>
 </header>
 <nav id="tabs">
   <button data-screen="arena" class="on">⚔ Arena / Live Duel</button>

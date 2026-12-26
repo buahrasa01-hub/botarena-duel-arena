@@ -34,11 +34,37 @@ export function exportDuelLogJson(log) { return JSON.stringify(log, null, 2); }
 // score must follow the rules order by order in both playings, the totals
 // must add up, and the hash must recompute. Any tampering is rejected.
 export function verifyDuelLog(log) {
-  if (!log || (log.format !== "botarena/duel-log/v2" && log.format !== "botarena/duel-log/v1")
-      || !Array.isArray(log.rows) || log.rows.length !== 60) {
+  if (!log || typeof log !== "object"
+      || (log.format !== "botarena/duel-log/v2" && log.format !== "botarena/duel-log/v1")
+      || !Array.isArray(log.rows) || log.rows.length !== 60
+      || log.rows.some((r) => !r || typeof r !== "object")) {
     throw new Error("Not a BotArena duel log (format botarena/duel-log/v2, 60 rows)");
   }
+  if (typeof log.seed !== "string" || log.seed.length === 0) {
+    throw new Error("Duel log seed must be a non-empty string");
+  }
+  // The seat priority is fixed by the rules, and both bots must be bots
+  // this arena knows (register a custom bot first, then import its log):
+  // silently showing an unknown bot as a built-in would mislabel the duel.
+  if (log.seatPriority !== SEAT_PRIORITY) {
+    throw new Error(`Seat priority mismatch: log says "${log.seatPriority}", rules say "${SEAT_PRIORITY}"`);
+  }
+  for (const id of [log.botA, log.botB]) {
+    if (typeof id !== "string" || !BOTS.some((b) => b.id === id)) {
+      throw new Error(`Unknown bot in duel log: "${id}" (register it on the Developer screen first)`);
+    }
+  }
+  if (typeof log.hash !== "string" || !/^[0-9a-f]{8}$/.test(log.hash)) {
+    throw new Error("Duel log hash must be 8 lowercase hex digits");
+  }
   const orders = generateOrders(log.seed);
+  // The orders list itself must be the seed's sequence, field for field:
+  // the hash does not cover it, so check it against the seed directly.
+  if (!Array.isArray(log.orders) || log.orders.length !== ORDERS_PER_DUEL
+      || log.orders.some((o, i) => !o || o.index !== orders[i].index || o.size !== orders[i].size
+        || o.ceiling !== orders[i].ceiling || o.cost !== orders[i].cost)) {
+    throw new Error("Orders list does not match the seed's order sequence");
+  }
   const totals = { A: 0, B: 0 }; // by bot identity: botA, botB
   for (const playing of [1, 2]) {
     const cap = { A: START_CAPACITY, B: START_CAPACITY };
@@ -65,6 +91,22 @@ export function verifyDuelLog(log) {
       if (r.winner !== winner || r.earned !== earned) {
         throw new Error(`Winner/earned mismatch at P${playing} #${r.index}`);
       }
+      // The why-text must be the one the rules produce, not free text a
+      // rehashed forgery could use to misexplain who won and why.
+      const seatAName = botById(playing === 1 ? log.botA : log.botB).name;
+      const seatBName = botById(playing === 1 ? log.botB : log.botA).name;
+      let reason;
+      if (r.bidA !== null && r.bidB !== null) {
+        reason = r.bidA < r.bidB ? `${seatAName} bid lower (${r.bidA} < ${r.bidB})`
+          : r.bidB < r.bidA ? `${seatBName} bid lower (${r.bidB} < ${r.bidA})`
+          : `Equal bids ${r.bidA} — ${SEAT_PRIORITY}`;
+      } else if (r.bidA !== null) reason = `${seatBName} passed or bid invalid`;
+      else if (r.bidB !== null) reason = `${seatAName} passed or bid invalid`;
+      else reason = r.ceiling <= r.cost
+        ? `No valid bid exists (ceiling ${r.ceiling} ≤ cost ${r.cost})` : "Both bots passed";
+      if (r.reason !== reason) {
+        throw new Error(`Reason mismatch at P${playing} #${r.index}: log says "${r.reason}"`);
+      }
       if (winner) { cap[winner] -= r.size; score[winner] += earned; }
       if (r.capA !== cap.A || r.capB !== cap.B || r.scoreA !== score.A || r.scoreB !== score.B) {
         throw new Error(`Capacity/score progression mismatch at P${playing} #${r.index}`);
@@ -74,8 +116,11 @@ export function verifyDuelLog(log) {
     totals.A += playing === 1 ? score.A : score.B;
     totals.B += playing === 1 ? score.B : score.A;
     const p = playing === 1 ? log.playing1 : log.playing2;
-    if (!p || p.scoreA !== score.A || p.scoreB !== score.B) {
-      throw new Error(`Playing ${playing} score mismatch`);
+    const wantSeatA = playing === 1 ? log.botA : log.botB; // seats swap in playing 2
+    const wantSeatB = playing === 1 ? log.botB : log.botA;
+    if (!p || p.seatA !== wantSeatA || p.seatB !== wantSeatB
+        || p.scoreA !== score.A || p.scoreB !== score.B) {
+      throw new Error(`Playing ${playing} seat/score mismatch`);
     }
   }
   if (log.totalA !== totals.A || log.totalB !== totals.B) throw new Error("Duel totals do not add up");

@@ -7,7 +7,8 @@
 A complete, playable browser app where autonomous bot strategies compete in
 replayable sealed-bid delivery duels. Built for the make.fun bounty
 "Build BotArena: a replayable duel arena for autonomous bots".
-Static files only, no network, no build step.
+Static files only, no network, no build step. Responsive down to
+phone width (stacked cards, scrolling tables).
 
 ## How to open
 
@@ -41,7 +42,9 @@ file://), then open `game/index.html`:
 2. **Replay** — reopen any duel from its seed (or import a duel-log
    JSON), scrub every order in either playing; seed and duel-log hash
    are shown large; the finished-duel summary shows both playings, and
-   import verifies the hash plus the full capacity/score progression.
+   import verifies the hash, the seed's order sequence, the fixed seat
+   priority, both seat mappings and every capacity/score/reason step;
+   a tampered or rehashed log is rejected with the exact mismatch.
 3. **Leaderboard** — a 630-duel season: all 15 built-in bots, every
    pair in both seat orders over 3 seeds, with wins/draws/losses,
    league points (3/1/0), Elo, average score, capacity efficiency,
@@ -55,7 +58,7 @@ file://), then open `game/index.html`:
 5. **Developer** — the bot interface, a no-code bot builder
    (name, bid share, minimum margin per unit) that registers a real bot
    into the Arena, plus JSON export/import of a full duel log (import
-   verifies the log hash before opening it in Replay).
+   verifies the whole log before opening it in Replay).
 
 Built-in deterministic bots (15): **Sprint**, **Marge**, **Taktik v1**,
 **Taktik v2** (simulation-tuned size-band shadow price), **Zufall-fix**
@@ -71,7 +74,8 @@ The same seed and the same two bots always produce exactly the same duel
 log: orders and Zufall-fix bids come from a seeded PRNG, and every log
 carries a short hash (`hashDuelLog`, covering seed, bots, totals and
 every row) shown on the Arena and Replay screens; import re-verifies
-the hash, the seed's order sequence and every capacity/score step.
+the hash, the seed's order sequence, the seat priority and seat
+mappings, and every bid/winner/earned/capacity/score/reason step.
 Bots never see the duel seed — a stochastic bot gets a seeded
 `random()` from the engine, so it cannot precompute future orders.
 
